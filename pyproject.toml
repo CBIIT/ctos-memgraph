@@ -11,7 +11,8 @@ dependencies = [
 	"requests==2.32.5",
 	"PyYAML==6.0.3",
 	"python-dateutil",
-	"boto3==1.43.36"
+	"boto3==1.43.36",
+	"beautifulsoup4==4.15.0"
 ]
 
 [project.optional-dependencies]
@@ -20,4 +21,7 @@ dev = [
 	'black',
 	'pylint'
 ]
+
+[tool.setuptools]
+package-dir = {"ctos_memgraph" = "src"}
 

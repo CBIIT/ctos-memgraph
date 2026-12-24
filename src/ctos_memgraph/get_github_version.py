@@ -8,6 +8,7 @@ import requests
 import yaml
 import boto3
 from dateutil.parser import parse as du_parser
+from bs4 import BeautifulSoup
 
 
 def get_version_from_ssm(param_name=None):
@@ -18,7 +19,8 @@ def get_version_from_ssm(param_name=None):
         # except SSM.Client.exceptions.ParameterNotFound:
         param_data = {}
     else:
-        param_data = json.loads(param_data)
+        if isinstance(param_data, str):
+            param_data = json.loads(param_data)
     return param_data
 
 
@@ -26,12 +28,62 @@ def put_version_to_ssm(param_name=None, version_data=None):
     ssm_sess = boto3.client("ssm")
     if isinstance(version_data, dict):
         ssm_sess.put_parameter(
-            Name=param_name, Value=json.dumps(version_data), Type="String"
+            Name=param_name,
+            Value=json.dumps(version_data),
+            Type="String",
+            Overwrite=True,
         )
     else:
         print(
             f"Unable to write version, value {version_data} is not dict, is {type(version_data)}"
         )
+
+
+def get_versions_from_web(url=None, release_id=None):
+    version_info = {"versions": {}, "latest_release": {}}
+    soup_result = BeautifulSoup(requests.get(url).text, "html.parser")
+    # find the latest release
+    latest_tag = soup_result.find("h2", {"id": release_id})
+    if latest_tag:
+        for child in latest_tag.find_next_siblings("h3"):
+            breaking_changes = False
+            title = child.text
+            release_parts = child.text.split("-")
+            try:
+                date_str = release_parts[-1].strip()
+                release_date = du_parser(timestr=date_str).strftime("%Y-%m-%d")
+            except Exception as excpt:
+                print(f'Unable to parse "{date_str}": {excpt}, skipping')
+            else:
+                for release_details in child.find_next_siblings():
+                    if release_details.name == "h3":
+                        break
+                    elif release_details.name == "h4":
+                        if "breaking changes" in release_details.text.lower():
+                            breaking_changes = True
+                            break
+                version_str = release_parts[0].split("v")[-1].strip()
+                product_name = release_parts[0].split("v")[0].strip()
+                if product_name.lower() in ["memgraph"]:
+                    cur_entry = {
+                        "version": version_str,
+                        "breaking": breaking_changes,
+                        "title": title,
+                        "release_date": release_date,
+                    }
+                    if not version_info["latest_release"]:
+                        version_info["latest_release"] = dict(cur_entry)
+                    if release_date > version_info["latest_release"]["release_date"]:
+                        version_info["latest_release"] = dict(cur_entry)
+
+                    version_info["versions"][version_str] = dict(cur_entry)
+                # else:
+                #    print(f"Product name not matched: '{product_name}'")
+
+    else:
+        print(f"Unable to find latest version, check source code and {release_id}")
+
+    return version_info
 
 
 def get_versions(owner=None, repo=None):
@@ -83,28 +135,38 @@ def parse_cmd_args():
     return cmd_args
 
 
-def main(**kwargs):
-    # print(kwargs)
+def version_func(owner=None, repo=None, url=None, release_id=None):
+
     latest_version = get_version_from_ssm(param_name="latest_memgraph_ver")
     print(f"Latest SSM version: {latest_version}")
 
-    version_info = get_versions(owner=kwargs.get("owner"), repo=kwargs.get("repo"))
+    if url:
+        version_info = get_versions_from_web(url=url, release_id=release_id)
+
+    else:
+        version_info = get_versions(owner=owner, repo=repo)
+
+    print(f"latest release: {version_info['latest_release']}")
     if not latest_version:
         put_version_to_ssm(
             param_name="latest_memgraph_ver",
             version_data=version_info["latest_release"],
         )
     else:
-        if (
-            latest_version["release_date"]
-            < version_info["latest_release"]["release_date"]
-        ):
+        ssm_ver_str = json.loads(latest_version["Parameter"]["Value"])["release_date"]
+        ver_latest_str = version_info["latest_release"]["release_date"]
+        if ssm_ver_str < ver_latest_str:
             put_version_to_ssm(
                 param_name="latest_memgraph_ver",
                 version_data=version_info["latest_release"],
             )
+        else:
+            print("No new version found")
 
-    # print(version_info)
+
+def main(**kwargs):
+    # print(kwargs)
+    version_func(owner=kwargs.get("owner"), repo=kwargs.get("repo"))
 
 
 if __name__ == "__main__":
